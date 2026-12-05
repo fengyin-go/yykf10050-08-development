@@ -94,5 +94,16 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    metadata = dict(payload.metadata or {})
+    if payload.reason is not None:
+        metadata.setdefault("reason", payload.reason)
+    if payload.evidence is not None:
+        metadata.setdefault("evidence", payload.evidence)
+    entry, message = service.run_action(
+        entry_id,
+        payload.action.strip(),
+        remark=payload.remark,
+        actor=payload.actor,
+        metadata=metadata or None,
+    )
     return ActionResult(ok=entry is not None, message=message, entry=entry)

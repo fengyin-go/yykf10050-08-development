@@ -605,3 +605,11 @@ SEED_ROWS: dict[str, list[dict[str, Any]]] = {
   '负责人': '审核报告样例3',
   '附注': '审核报告样例3'}]
 }
+
+# 签发版风险报告演练数据：同一争议保留机器初评与人工签字来源，
+# 并包含一条明确缺项处理的未决争议。
+from app.scenario import SCENARIO_ROWS as _SCENARIO_ROWS  # noqa: E402
+
+for _module_name, _scenario_rows in _SCENARIO_ROWS.items():
+    SEED_ROWS.setdefault(_module_name, []).extend(_scenario_rows)
+

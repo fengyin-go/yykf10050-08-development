@@ -29,3 +29,7 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    actor: str | None = None
+    reason: str | None = None
+    evidence: Any | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)

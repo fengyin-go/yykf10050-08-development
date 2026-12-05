@@ -11,8 +11,10 @@ from app.seed import SEED_ROWS
 
 
 class Store:
-    def __init__(self):
-        self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
+    def __init__(self, path: str | Path | None = None):
+        self.path = Path(path) if path else Path(
+            os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3")
+        )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
         with closing(self.connect()) as db, db:
@@ -45,6 +47,24 @@ class Store:
             finally:
                 self.active.reset(token)
 
+    @contextmanager
+    def edit_many(self, modules):
+        """在同一个 SQLite 写事务中读取并写回多个模块，保证跨模块流转一致。"""
+        module_names = list(modules)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            records_by_module = {name: self.read(db, name) for name in module_names}
+            token = self.active.set((db, "__multi__", records_by_module))
+            try:
+                yield records_by_module
+                for name in module_names:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records_by_module[name], ensure_ascii=False), name),
+                    )
+            finally:
+                self.active.reset(token)
+
     @staticmethod
     def read(db, module):
         row = db.execute(
@@ -59,7 +79,11 @@ class Store:
         active = self.active.get()
         if active:
             db, current, records = active
-            return records if module == current else self.read(db, module)
+            if current == module:
+                return records
+            if current == "__multi__" and isinstance(records, dict) and module in records:
+                return records[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

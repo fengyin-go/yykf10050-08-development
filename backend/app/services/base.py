@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
+from app.domain import now_iso
 from app.store import store
 
 
@@ -15,6 +17,7 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    TERMINAL_STATUSES: set[str] = {"已确认", "已撤回"}
 
     def list_entries(
         self,
@@ -61,15 +64,47 @@ class BaseModuleService:
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
+        entry["created_at"] = now_iso()
+        entry["audit_trail"] = [
+            {
+                "id": f"evt-{uuid4().hex[:12]}",
+                "at": entry["created_at"],
+                "action": "登记",
+                "from_status": "",
+                "to_status": entry["status"],
+                "actor": str(values.get("负责人") or values.get("编制人") or "当前用户"),
+                "remark": str(values.get("remark") or ""),
+            }
+        ]
         rows.append(entry)
         self.after_create(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        remark: str | None = None,
+        actor: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+            return self._run_action(
+                entry_id,
+                action,
+                remark=remark,
+                actor=actor,
+                metadata=metadata,
+            )
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(
+        self,
+        entry_id: int,
+        action: str,
+        remark: str | None = None,
+        actor: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
@@ -84,9 +119,24 @@ class BaseModuleService:
             if any(row.get(field) == entry[field] and row['status'] == hold['source_status']
                    for row in store.rows(hold['source'])):
                 return None, hold['message']
+        old_status = entry.get("status")
         entry["status"] = target
-        entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
-        entry["abnormal"] = action in self.NEGATIVE_ACTIONS
+        entry["pending"] = target not in self.TERMINAL_STATUSES
+        entry["abnormal"] = action in self.NEGATIVE_ACTIONS or bool(
+            metadata and metadata.get("abnormal")
+        )
+        event: dict[str, Any] = {
+            "id": f"evt-{uuid4().hex[:12]}",
+            "at": now_iso(),
+            "action": action,
+            "from_status": old_status,
+            "to_status": target,
+            "actor": actor or str(entry.get("负责人") or "当前用户"),
+            "remark": remark or "",
+        }
+        if metadata:
+            event["detail"] = metadata
+        entry.setdefault("audit_trail", []).append(event)
         self.after_action(entry, action)
         return entry, f"{self.ENTITY}已{action}"
 

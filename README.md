@@ -11,13 +11,18 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
+│   ├── src/views/ReportIssuanceView.vue  签发版风险报告专用核对/签发台
+│   ├── src/components/GradeBadge.vue     高/中/低等级标识
 │   ├── src/data/modules.ts              18个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/report_issuance.py   签发版报告专用接口
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
+│   ├── app/services/issuance.py        签发核对、快照、冲突与再办理
 │   ├── app/services/base.py     共享服务骨架
+│   ├── app/scenario.py          签发演练标准场景
 │   └── app/store.py          内存数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
@@ -71,9 +76,45 @@ npm run dev
 | 批量审核 | `batch` | 批量审核 | 批次编号、合同数量、审核进度 |
 | 审核报告 | `report` | 审核报告 | 报告编号、合同编号、风险汇总 |
 
+## 签发版风险报告
+
+访问前端 `/report`（或 `/report-issuance`）进入专用签发台。标准场景在首次初始化数据库时写入固定编号：
+
+- 报告：`RPT-SCENE-2026-001`（数据库记录 id `101`，状态 `待签发`）。
+- 同一争议 `DISP-SCENE-C001` 引用两份来源：
+  - 机器初评 `RISK-SCENE-C001-M01`：原始等级 `高`、分数 `0.93`，页面始终可查看原始高分；
+  - 人工已签字意见 `REV-SCENE-C001-H01`：状态 `已确认`、结论 `中`、签字人 `林审`，拟签发统计采用人工等级 `中`。
+- 未决争议 `DISP-SCENE-C002` 对应 `REV-SCENE-C002-H01`，没有最终结论；报告写明缺项处理，签发时排除在统计之外。
+
+流转与留痕规则：
+
+1. `待签发` 报告执行 `POST /api/report-issuance/reports/{id}/issue` 后进入 `已签发`，生成不可覆盖的 `V1/V2...` 快照。
+2. 快照逐条保存机器来源、实际引用的人工复核编号、签字人、签发时状态、当时等级和统计口径；可通过 `GET /api/report-issuance/reports/{id}/versions/{version_no}` 回查。
+3. 已采纳人工意见可通过 `POST /api/report-issuance/reviews/{review_id}/withdraw` 撤回，必须保存原因和证据；撤回只改变当前有效性，不溯及已签发快照。
+4. 撤回或补证后的新意见通过 `POST /api/report-issuance/reviews/follow-up` 另行办理；若报告仍在待签发/签发受阻，可调用 `POST /api/report-issuance/reports/{id}/adopt-review` 重新引用并再次签发。
+5. 若撤回事务先于签发提交，签发返回 `ISSUANCE_BLOCKED` 和 `register_followup_and_adopt` 再次办理入口；SQLite `BEGIN IMMEDIATE` 写事务保证“签发”和“撤回”并发办理时只有一种提交顺序，不会生成引用失效意见的签发快照。
+
+主要接口：
+
+```bash
+curl http://127.0.0.1:8000/api/report-issuance/worklist
+curl http://127.0.0.1:8000/api/report-issuance/reports/101
+curl -X POST http://127.0.0.1:8000/api/report-issuance/reports/101/issue \
+  -H 'Content-Type: application/json' -d '{"actor":"沈签发","remark":"核对通过"}'
+curl -X POST http://127.0.0.1:8000/api/report-issuance/reviews/101/withdraw \
+  -H 'Content-Type: application/json' -d '{"reason":"申请人申请撤回","evidence":["撤回申请.pdf"]}'
+```
+
+签发流程回归测试：
+
+```bash
+cd backend
+WORKBENCH_DB=/tmp/report-issuance-tests.sqlite3 .venv/bin/python -m pytest tests/test_report_issuance.py -q
+```
+
 ## 约定
 
-- 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。
-- 各模块的校验和状态流转位于对应的服务文件中。
-- 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
+- 除 `/report` 使用 `ReportIssuanceView.vue` 外，其余模块共享 `frontend/src/views/WorkbenchView.vue|tsx` 和一套资源路由。
+- 各模块的校验和状态流转位于对应的服务文件中；签发跨模块规则位于 `app/services/issuance.py`。
+- 通用列表接口统一返回 `{ items, total, page, size }`，通用动作接口统一返回 `{ ok, message }`；签发专用接口返回核对详情、快照或带 `conflict_code/next_action` 的办理结果。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
